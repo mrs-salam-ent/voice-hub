@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Voice Hub — Demo</title>
+<style>
+  /* ডেমো পেজের নিজস্ব স্টাইল; ভয়েস হাব নিজের আলাদা Shadow DOM-এ থাকে, তাই এখানকার স্টাইল তাতে যায় না */
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 24px; background: #f1f5f9; color: #0f172a; }
+  h1 { font-size: 20px; }
+</style>
+</head>
+<body>
+
+<h1>আমার অ্যাপ / সাইট</h1>
+<p>এই পেজের নিজস্ব কন্টেন্ট। ভয়েস হাব নিচের ডান কোণে 🎙️ বাটন হিসেবে যোগ হয়।</p>
+
+<!-- ===================== BEGIN VOICE HUB (এই ব্লকটি যেকোনো পেজে পেস্ট করুন) ===================== -->
+<script>
+/*!
+ * Voice Hub v1.0 — যেকোনো ওয়েব পেজে যোগ করা যায় এমন ভয়েস চ্যানেল উইজেট।
+ * - নিজস্ব Shadow DOM: CSS ও DOM কোনোটিই হোস্ট পেজে যায় না।
+ * - গ্লোবাল মাত্র একটি নাম: window.VoiceHub (আগে থেকে থাকলে কিছু করে না)।
+ * - PeerJS নিজস্ব কপিতে লোড হয় এবং হোস্ট পেজের window.Peer অক্ষত থাকে।
+ * - শুধু ব্যবহারকারীর ক্লিকের পরে মাইক্রোফোন চায়; কোনো পেজ-ইভেন্ট আটকায় না।
+ */
+(function () {
+  "use strict";
+  if (window.VoiceHub) return;
+
+  var PEERJS_URL = "https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js";
+  var BN_DIGITS = ["০","১","২","৩","৪","৫","৬","৭","৮","৯"];
+  var toBn = function (n) { return String(n).split("").map(function (d) { return BN_DIGITS[+d] || d; }).join(""); };
+
+  var CSS = [
+    ":host { all: initial; }",
+    "*, *::before, *::after { box-sizing: border-box; }",
+    ".fab { position: fixed; bottom: 18px; right: 18px; width: 56px; height: 56px; border-radius: 50%; border: 0;",
+    "  background: #1e40af; color: #fff; font-size: 24px; box-shadow: 0 6px 20px rgba(0,0,0,.35); cursor: pointer; z-index: 2147483000; }",
+    ".fab.left { right: auto; left: 18px; }",
+    ".panel { position: fixed; bottom: 86px; right: 18px; width: min(360px, calc(100vw - 36px)); max-height: 72vh; overflow: auto;",
+    "  background: #0f172a; color: #e2e8f0; border-radius: 16px; padding: 14px; z-index: 2147483000;",
+    "  box-shadow: 0 12px 36px rgba(0,0,0,.45); font-family: system-ui, 'Hind Siliguri', sans-serif; font-size: 15px; }",
+    ".panel.left { right: auto; left: 18px; }",
+    ".panel[hidden], .fab[hidden], #setup[hidden], #call[hidden] { display: none !important; }",
+    ".head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }",
+    ".head b { font-size: 16px; }",
+    "button { font: inherit; font-weight: 700; border: 0; border-radius: 12px; padding: 12px 6px; background: #2563eb; color: #fff; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; width: 100%; }",
+    "button.sec { background: #334155; }",
+    "button.x { width: auto; padding: 4px 10px; background: #334155; border-radius: 8px; }",
+    "button:disabled { opacity: .5; }",
+    ".grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }",
+    ".grid button { padding: 12px 0; font-size: 14px; }",
+    ".grid button.hub { background: #0ea5e9; }",
+    ".ptt { height: 120px; font-size: 19px; background: #16a34a; margin: 6px 0; }",
+    ".ptt.on { background: #dc2626; }",
+    ".stack { display: flex; flex-direction: column; gap: 8px; }",
+    ".chname { text-align: center; font-size: 17px; font-weight: 700; }",
+    ".status { text-align: center; min-height: 40px; line-height: 1.5; font-size: 14px; }",
+    ".members { text-align: center; color: #93c5fd; font-size: 13px; }",
+    ".hint { font-size: 12px; color: #94a3b8; text-align: center; margin-top: 8px; line-height: 1.5; }"
+  ].join("\n");
+
+  var HTML = [
+    '<button class="fab" id="fab" aria-label="ভয়েস হাব">🎙️</button>',
+    '<section class="panel" id="panel" hidden>',
+    '  <div class="head"><b>ভয়েস হাব</b><button class="x" id="close" aria-label="বন্ধ করুন">✕</button></div>',
+    '  <div id="setup" class="stack">',
+    '    <div class="grid" id="grid"></div>',
+    '    <div class="hint">একটি চ্যানেল বাছাই করুন। খালি চ্যানেলে যিনি আগে ঢুকবেন তিনি হাব হবেন।</div>',
+    '  </div>',
+    '  <div id="call" class="stack" hidden>',
+    '    <div class="chname" id="chName"></div>',
+    '    <div class="status" id="status"></div>',
+    '    <div class="members" id="members"></div>',
+    '    <button class="ptt" id="ptt">🎤 চেপে ধরে কথা বলুন</button>',
+    '    <button class="sec" id="hf">হ্যান্ডস-ফ্রি: বন্ধ</button>',
+    '    <button class="sec" id="awake">স্ক্রিন চালু রাখা: চালু</button>',
+    '    <button class="sec" id="leave">চ্যানেল ছাড়ুন</button>',
+    '    <div class="hint">⚠️ স্ক্রিন বন্ধ বা অন্য অ্যাপে গেলে ব্রাউজার কথা বন্ধ করতে পারে।</div>',
+    '  </div>',
+    '  <div id="audios"></div>',
+    '</section>'
+  ].join("\n");
+
+  var PeerLib = null;
+  function loadPeer() {
+    if (PeerLib) return Promise.resolve(PeerLib);
+    return new Promise(function (resolve, reject) {
+      var hadPrev = Object.prototype.hasOwnProperty.call(window, "Peer");
+      var prev = window.Peer;
+      var s = document.createElement("script");
+      s.src = PEERJS_URL;
+      s.async = true;
+      s.onload = function () {
+        PeerLib = window.Peer;
+        // হোস্ট পেজের নিজের Peer থাকলে তা ফিরিয়ে দিন
+        if (hadPrev) window.Peer = prev; else { try { delete window.Peer; } catch (e) { window.Peer = undefined; } }
+        s.remove();
+        PeerLib ? resolve(PeerLib) : reject(new Error("PeerJS পাওয়া যায়নি"));
+      };
+      s.onerror = function () { s.remove(); reject(new Error("PeerJS লোড হয়নি (ইন্টারনেট দেখুন)")); };
+      document.head.appendChild(s);
+    });
+  }
+
+  function init(userOpts) {
+    if (document.getElementById("voice-hub-root")) {
+      // একটি পেজে একটির বেশি উইজেট নয় — আগেরটিই ব্যবহার করুন
+      if (window.console) console.warn("VoiceHub: এই পেজে আগে থেকেই একটি ভয়েস হাব আছে।");
+      return null;
+    }
+    var opts = Object.assign({
+      channels: null,            // [{id: 1, name: "BG-T"}, ...]; না দিলে ১৬টি সংখ্যাযুক্ত চ্যানেল
+      count: 16,
+      prefix: "vh-x7k-ch-",      // অন্য অ্যাপের সাথে আইডি না মেলার জন্য নিজের প্রিফিক্স দিন
+      position: "right",         // "right" | "left"
+      keepAwake: true,
+      iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+      onEvent: null              // function(evt) — join / leave / members / error
+    }, userOpts || {});
+
+    var channels = opts.channels || Array.from({ length: opts.count }, function (_, i) {
+      return { id: i + 1, name: "CH " + toBn(String(i + 1).padStart(2, "0")) };
+    });
+
+    // ---- হোস্ট এলিমেন্ট ও Shadow DOM ----
+    var host = document.createElement("div");
+    host.id = "voice-hub-root";
+    host.setAttribute("data-voicehub", "1");
+    host.style.cssText = "all: initial;";
+    document.body.appendChild(host);
+    var root = host.attachShadow({ mode: "open" });
+    var styleEl = document.createElement("style");
+    styleEl.textContent = CSS;
+    root.appendChild(styleEl);
+    var wrap = document.createElement("div");
+    wrap.innerHTML = HTML;
+    while (wrap.firstChild) root.appendChild(wrap.firstChild);
+
+    var q = function (id) { return root.getElementById(id); };
+    if (opts.position === "left") { q("fab").classList.add("left"); q("panel").classList.add("left"); }
+
+    // ---- অবস্থা ----
+    var S = {
+      peer: null, localStream: null, handsFree: false, ch: null, isHub: false,
+      calls: new Map(), guestConns: new Map(), hubConn: null,
+      keepCtx: null, wakeLock: null, awake: opts.keepAwake, joined: false, destroyed: false
+    };
+    var uiListeners = [];        // UI বাটন — একবার বাঁধা হয়, কখনো খোলা হয় না (destroy-তে বাদে)
+    function on(target, type, fn, o) { target.addEventListener(type, fn, o); uiListeners.push([target, type, fn, o]); }
+    function offAllUi() { uiListeners.forEach(function (l) { l[0].removeEventListener(l[1], l[2], l[3]); }); uiListeners = []; }
+    var docVisibleBound = false;
+    function bindSessionListeners() { if (!docVisibleBound) { document.addEventListener("visibilitychange", onVisible); docVisibleBound = true; } }
+    function unbindSessionListeners() { if (docVisibleBound) { document.removeEventListener("visibilitychange", onVisible); docVisibleBound = false; } }
+    function emit(type, extra) {
+      if (typeof opts.onEvent !== "function") return;
+      try { opts.onEvent(Object.assign({ type: type, channel: S.ch && S.ch.name, count: S.calls.size + 1 }, extra || {})); }
+      catch (e) { /* হোস্ট কোডের ভুল যেন উইজেট ভাঙতে না পারে */ }
+    }
+    var setStatus = function (t) { q("status").textContent = t; };
+    var updateCount = function () {
+      q("members").textContent = S.ch ? "চ্যানেলে আছেন: " + toBn(S.calls.size + 1) + " জন" + (S.isHub ? " (আপনি হাব)" : "") : "";
+      if (S.ch) emit("members");
+    };
+    var hubId = function (ch) { return opts.prefix + String(ch.id).padStart(2, "0"); };
+
+    // ---- মাইক ও পেজ-সচলতা ----
+    function setMic(on) { if (S.localStream) S.localStream.getAudioTracks().forEach(function (t) { t.enabled = on; }); }
+    function getMic() {
+      if (S.localStream) return Promise.resolve();
+      return navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      }).then(function (st) { S.localStream = st; setMic(false); });
+    }
+    function requestWake() {
+      if (!S.awake || !("wakeLock" in navigator)) return;
+      navigator.wakeLock.request("screen").then(function (l) { S.wakeLock = l; }, function () {});
+    }
+    function releaseWake() { try { S.wakeLock && S.wakeLock.release(); } catch (e) {} S.wakeLock = null; }
+    function startKeepAlive() {
+      if (S.keepCtx) return;
+      try {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        S.keepCtx = new AC();
+        var o = S.keepCtx.createOscillator(), g = S.keepCtx.createGain();
+        g.gain.value = 0.00001; o.connect(g).connect(S.keepCtx.destination); o.start();
+      } catch (e) { S.keepCtx = null; }
+    }
+    function stopKeepAlive() { try { S.keepCtx && S.keepCtx.close(); } catch (e) {} S.keepCtx = null; }
+    function setMediaSession(title) {
+      if (!("mediaSession" in navigator)) return;
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({ title: "ভয়েস হাব: " + title });
+        navigator.mediaSession.setActionHandler("stop", function () { leave(); });
+      } catch (e) {}
+    }
+    function clearMediaSession() {
+      if (!("mediaSession" in navigator)) return;
+      try { navigator.mediaSession.metadata = null; navigator.mediaSession.setActionHandler("stop", null); } catch (e) {}
+    }
+
+    // ---- কল ব্যবস্থাপনা ----
+    function attachCall(c) {
+      var id = c.peer;
+      if (S.calls.has(id)) return;
+      S.calls.set(id, c);
+      c.on("stream", function (s) {
+        var a = root.getElementById("a-" + id);
+        if (!a) {
+          a = document.createElement("audio");
+          a.id = "a-" + id; a.autoplay = true; a.playsInline = true;
+          q("audios").appendChild(a);
+        }
+        a.srcObject = s;
+        setStatus("🔊 কথা হচ্ছে");
+        updateCount();
+      });
+      var drop = function () {
+        S.calls.delete(id);
+        var a = root.getElementById("a-" + id); if (a) a.remove();
+        updateCount();
+      };
+      c.on("close", drop); c.on("error", drop);
+      updateCount();
+    }
+
+    function handleGuestConn(dc) {
+      dc.on("data", function (msg) {
+        if (!msg || msg.type !== "hello") return;
+        var gid = dc.peer;
+        dc.send({ type: "roster", ids: Array.from(S.guestConns.keys()) });
+        S.guestConns.forEach(function (other) { other.send({ type: "joined", id: gid }); });
+        S.guestConns.set(gid, dc);
+      });
+      dc.on("close", function () {
+        S.guestConns.delete(dc.peer);
+        S.guestConns.forEach(function (other) { other.send({ type: "left", id: dc.peer }); });
+      });
+    }
+
+    function onGuestMsg(msg, myId) {
+      if (!msg) return;
+      if (msg.type === "roster") {
+        [hubId(S.ch)].concat(msg.ids).forEach(function (t) {
+          if (t !== myId && !S.calls.has(t)) attachCall(S.peer.call(t, S.localStream));
+        });
+      } else if (msg.type === "left") {
+        var c = S.calls.get(msg.id); if (c) c.close();
+      }
+    }
+
+    function tryHub(ch) {
+      var p = new PeerLib(hubId(ch), { config: { iceServers: opts.iceServers } });
+      p.on("open", function () {
+        S.peer = p; S.isHub = true;
+        setStatus("আপনি এখন হাব। অন্যদের অপেক্ষায়…");
+        updateCount();
+      });
+      p.on("call", function (c) { c.answer(S.localStream); attachCall(c); });
+      p.on("connection", handleGuestConn);
+      p.on("error", function (e) {
+        if (e.type === "unavailable-id") { try { p.destroy(); } catch (x) {} tryGuest(ch); }
+        else { setStatus("সমস্যা: " + e.type); emit("error", { error: e.type }); }
+      });
+    }
+
+    function tryGuest(ch) {
+      var p = new PeerLib({ config: { iceServers: opts.iceServers } });
+      S.peer = p; S.isHub = false;
+      p.on("open", function (myId) {
+        S.hubConn = p.connect(hubId(ch), { reliable: true });
+        S.hubConn.on("open", function () { S.hubConn.send({ type: "hello" }); });
+        S.hubConn.on("data", function (msg) { onGuestMsg(msg, myId); });
+        S.hubConn.on("close", function () { setStatus("হাবের সাথে সংযোগ বিচ্ছিন্ন। আবার যোগ দিন।"); });
+        S.hubConn.on("error", function () { setStatus("হাবের সাথে সংযোগ হয়নি"); });
+      });
+      p.on("call", function (c) { c.answer(S.localStream); attachCall(c); });
+      p.on("error", function (e) { setStatus("সমস্যা: " + e.type); emit("error", { error: e.type }); });
+      updateCount();
+    }
+
+    function join(ch) {
+      var go = function () {
+        leaveCore();
+        S.ch = ch; S.joined = true;
+        q("setup").hidden = true; q("call").hidden = false;
+        q("chName").textContent = "চ্যানেল: " + ch.name;
+        setStatus("চ্যানেলে যুক্ত হচ্ছে…");
+        startKeepAlive(); requestWake(); setMediaSession(ch.name);
+        bindSessionListeners();
+        tryHub(ch);
+        emit("join");
+      };
+      loadPeer().then(function (P) {
+        PeerLib = P;
+        return getMic().then(go);
+      }).catch(function (e) {
+        setStatus("মাইক্রোফোন বা সংযোগ সমস্যা: " + (e && e.message ? e.message : e));
+        emit("error", { error: String(e && e.message || e) });
+      });
+    }
+
+    function onVisible() {
+      if (document.visibilityState !== "visible" || !S.joined) return;
+      if (S.keepCtx && S.keepCtx.state !== "running") { try { S.keepCtx.resume(); } catch (e) {} }
+      requestWake();
+      root.querySelectorAll("audio").forEach(function (a) { try { a.play(); } catch (e) {} });
+    }
+
+    function leaveCore() {
+      S.calls.forEach(function (c) { try { c.close(); } catch (e) {} });
+      S.calls.clear();
+      root.querySelectorAll("audio").forEach(function (a) { a.remove(); });
+      S.guestConns.forEach(function (c) { try { c.close(); } catch (e) {} });
+      S.guestConns.clear();
+      try { S.hubConn && S.hubConn.close(); } catch (e) {}
+      S.hubConn = null;
+      try { S.peer && S.peer.destroy(); } catch (e) {}
+      S.peer = null; S.isHub = false;
+    }
+
+    function leave() {
+      var had = S.joined;
+      leaveCore();
+      S.joined = false; S.ch = null;
+      setMic(false);
+      releaseWake(); stopKeepAlive(); clearMediaSession(); unbindSessionListeners();
+      q("call").hidden = true; q("setup").hidden = false;
+      q("ptt").classList.remove("on"); q("ptt").textContent = "🎤 চেপে ধরে কথা বলুন";
+      if (had) emit("leave");
+    }
+
+    function togglePanel() { q("panel").hidden = !q("panel").hidden; }
+
+    function bindUi() {
+      on(q("fab"), "click", togglePanel);
+      on(q("close"), "click", togglePanel);
+      on(q("leave"), "click", leave);
+      on(q("awake"), "click", function () {
+        S.awake = !S.awake;
+        q("awake").textContent = "স্ক্রিন চালু রাখা: " + (S.awake ? "চালু" : "বন্ধ");
+        if (S.awake && S.joined) requestWake(); else releaseWake();
+      });
+      on(q("hf"), "click", function () {
+        S.handsFree = !S.handsFree;
+        setMic(S.handsFree);
+        q("ptt").disabled = S.handsFree;
+        q("hf").textContent = "হ্যান্ডস-ফ্রি: " + (S.handsFree ? "চালু" : "বন্ধ");
+      });
+      var ptt = q("ptt");
+      var down = function (e) { e.preventDefault(); if (S.handsFree) return; setMic(true); ptt.classList.add("on"); ptt.textContent = "🔴 বলছেন…"; };
+      var up = function () { if (S.handsFree) return; setMic(false); ptt.classList.remove("on"); ptt.textContent = "🎤 চেপে ধরে কথা বলুন"; };
+      on(ptt, "pointerdown", down); on(ptt, "pointerup", up);
+      on(ptt, "pointerleave", up); on(ptt, "pointercancel", up);
+    }
+
+    function buildGrid() {
+      var g = q("grid"); g.innerHTML = "";
+      channels.forEach(function (ch) {
+        var b = document.createElement("button");
+        b.className = "sec"; b.textContent = ch.name;
+        b.addEventListener("click", function () { join(ch); });
+        g.appendChild(b);
+      });
+    }
+
+    buildGrid();
+    bindUi();
+    if (opts.startOpen) q("panel").hidden = false;
+
+    var api = {
+      join: function (idOrName) {
+        var ch = channels.find(function (c) { return c.id === idOrName || c.name === idOrName; });
+        if (ch) join(ch);
+        return !!ch;
+      },
+      leave: leave,
+      open: function () { q("panel").hidden = false; },
+      close: function () { q("panel").hidden = true; },
+      destroy: function () {
+        if (S.destroyed) return;
+        leave(); unbindSessionListeners(); offAllUi(); S.destroyed = true;
+        host.remove();
+      }
+    };
+    return api;
+  }
+
+  window.VoiceHub = { init: init, version: "1.0" };
+})();
+</script>
+<!-- ===================== END VOICE HUB ===================== -->
+
+<script>
+  // ডেমো: এই ব্লকটি বাদ দিয়ে শুধু উপরের ব্লকটি আপনার সাইটে পেস্ট করলেই হবে।
+  // একটি উদাহরণ: নাম ও প্রিফিক্স নিজের মতো দিন।
+  var hub = VoiceHub.init({
+    channels: [
+      { id: 1, name: "BG-T" }, { id: 2, name: "BG-K" }, { id: 3, name: "MBIL" },
+      { id: 4, name: "SC" }, { id: 5, name: "NAB" }, { id: 6, name: "BS" }
+    ],
+    prefix: "vh-x7k-ch-",
+    position: "right",
+    keepAwake: true,
+    onEvent: function (e) { /* উদাহরণ: console.log(e) */ }
+  });
+</script>
+</body>
+</html>
